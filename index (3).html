@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Fire Hydrant Map</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
+    crossorigin=""
+  />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    :root { --panel-bg: #ffffff; --panel-border: #e5e7eb; --accent: #ef4444; --text:#111827; --muted:#6b7280; }
+    html, body { height: 100%; margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, Noto Sans, "Apple Color Emoji", "Segoe UI Emoji"; color: var(--text); }
+    #app { height: 100%; display: grid; grid-template-columns: 320px 1fr; }
+    #panel { padding: 16px; border-right: 1px solid var(--panel-border); background: var(--panel-bg); overflow: auto; }
+    #map { height: 100%; }
+    h1 { font-size: 20px; margin: 0 0 8px; }
+    .sub { color: var(--muted); font-size: 12px; margin-bottom: 12px; }
+    .btn { display:inline-flex; align-items:center; gap:8px; padding:10px 12px; border:1px solid var(--panel-border); border-radius:12px; background:#fff; cursor:pointer; font-weight:600; }
+    .btn.primary { border-color: transparent; background: var(--accent); color: #fff; }
+    .btn-row { display: flex; flex-wrap: wrap; gap:8px; margin: 8px 0 16px; }
+    .sep { height:1px; background:var(--panel-border); margin:12px 0; }
+    .small { font-size: 12px; color: var(--muted); }
+    label { display:block; font-size:12px; color:#374151; margin:8px 0 4px; }
+    input[type="text"], input[type="number"], select, textarea { width:100%; box-sizing:border-box; padding:10px; border:1px solid var(--panel-border); border-radius:10px; }
+    textarea { resize: vertical; min-height: 72px; }
+    .pill { display:inline-block; padding:3px 8px; border-radius:999px; background:#f3f4f6; font-size:12px; }
+    .hydrant-item { display:flex; align-items:center; gap:10px; padding:8px 0; border-bottom:1px dashed #eee; }
+    .color-dot { width:12px; height:12px; border-radius:50%; border:1px solid #00000020; }
+    .footer { position:absolute; left:8px; bottom:8px; background: #ffffffdd; border:1px solid var(--panel-border); padding:6px 10px; border-radius:999px; font-size:12px; }
+    .warning { background:#fff7ed; border:1px solid #fed7aa; color:#9a3412; padding:8px 10px; border-radius:10px; }
+    /* Mobile */
+    @media (max-width:900px){ #app{ grid-template-columns: 1fr; grid-template-rows: 300px 1fr; } #panel{ border-right:none; border-bottom:1px solid var(--panel-border);} }
+  </style>
+  <!--
+  ======================= QUICK START (FREE BACKEND) =======================
+  This single-file app lets you add fire hydrants to a Leaflet map and save
+  them to a FREE cloud database (Supabase). It also works offline with
+  localStorage if you haven't configured Supabase yet.
+
+  1) Create a free Supabase project: https://supabase.com
+  2) In the SQL editor, run this to create a table:
+
+     create extension if not exists pgcrypto;
+     create table if not exists public.hydrants (
+       id uuid primary key default gen_random_uuid(),
+       lat double precision not null,
+       lng double precision not null,
+       color text default 'red',        -- cap color or marker color
+       flow_gpm integer,                -- optional hydrant flow
+       notes text,                      -- any notes
+       created_at timestamptz default now()
+     );
+
+     -- Enable Row Level Security and (for quick demo) open policies for anon.
+     alter table public.hydrants enable row level security;
+     create policy "anon read" on public.hydrants for select to anon using (true);
+     create policy "anon insert" on public.hydrants for insert to anon with check (true);
+     create policy "anon update" on public.hydrants for update to anon using (true);
+     create policy "anon delete" on public.hydrants for delete to anon using (true);
+
+     -- Optional: turn on Realtime for the 'hydrants' table in Database > Replication.
+
+  3) Copy your Project URL and anon public key from Settings > API and paste
+     them into SUPABASE_URL and SUPABASE_ANON_KEY below.
+
+  4) Open this file in any static host (S3 + CloudFront, GitHub Pages, Netlify,
+     etc.). That’s it! Multiple users will see updates in real time if Realtime
+     is enabled.
+
+  SECURITY NOTE: The open policies above make this a public writeable dataset.
+  For production, replace with authenticated policies, or gate writes with a
+  service or OTP. Supabase docs show how to use email magic links or OAuth.
+  ========================================================================
+  -->
+</head>
+<body>
+  <div id="app">
+    <aside id="panel">
+      <h1>🔥 Fire Hydrant Map</h1>
+      <div class="sub">Click “Add Hydrant” then click the map. Fill details and Save.</div>
+
+      <div id="dbWarning" class="warning" style="display:none;">
+        No Supabase configured — saving to <b>localStorage</b> only. Add your
+        <span class="pill">SUPABASE_URL</span> and <span class="pill">SUPABASE_ANON_KEY</span> in the code to enable cloud sync.
+      </div>
+
+      <div class="btn-row">
+        <button id="addBtn" class="btn primary" title="Add a hydrant (click the map)">➕ Add Hydrant</button>
+        <button id="locateBtn" class="btn" title="Go to my location">📍 Locate Me</button>
+        <button id="exportBtn" class="btn" title="Download GeoJSON of hydrants">⬇️ Export GeoJSON</button>
+        <button id="importBtn" class="btn" title="Import GeoJSON">⬆️ Import</button>
+        <input id="importFile" type="file" accept="application/geo+json,application/json,.geojson,.json" style="display:none;" />
+      </div>
+
+      <div class="sep"></div>
+
+      <div>
+        <div class="small">Hydrants in view: <span id="count">0</span></div>
+        <div id="list"></div>
+      </div>
+
+      <div class="sep"></div>
+
+      <details>
+        <summary><b>Marker defaults</b></summary>
+        <label for="defaultColor">Default color</label>
+        <select id="defaultColor">
+          <option>red</option>
+          <option>yellow</option>
+          <option>blue</option>
+          <option>green</option>
+          <option>orange</option>
+          <option>purple</option>
+        </select>
+        <label for="defaultFlow">Default flow (GPM)</label>
+        <input id="defaultFlow" type="number" placeholder="e.g. 500" />
+      </details>
+
+      <div class="sep"></div>
+      <div class="small">Tip: Use Export to back up, or to migrate to another database later.</div>
+    </aside>
+    <div id="map"></div>
+  </div>
+
+  <div class="footer">OpenStreetMap © contributors · Leaflet</div>
+
+<script>
+// =========================== CONFIGURE SUPABASE HERE ===========================
+// Fill these with your project values to save to the cloud. Leave as-is to use
+// localStorage only (the app still works, but changes won't sync across devices).
+const SUPABASE_URL = "https://ozysavhxvzvkpqwftkmm.supabase.co";   // e.g., https://abcxyz.supabase.co
+const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im96eXNhdmh4dnp2a3Bxd2Z0a21tIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTU5OTQ4MjUsImV4cCI6MjA3MTU3MDgyNX0.rToHROdnbO17X2zPad7ox48rTnzpJZDjpe1ndPJpV00";                  // public anon key
+// ===============================================================================
+
+// Small helpers
+const $ = (sel) => document.querySelector(sel);
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+// Leaflet map
+const map = L.map('map');
+const osm = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 20,
+  attribution: '&copy; OpenStreetMap contributors'
+});
+osm.addTo(map);
+map.setView([47.747, -122.5], 12); // Default view (Kitsap-ish); geolocate button centers later
+
+// Marker store by id -> marker
+const markers = new Map();
+
+function colorIcon(color='red'){
+  // Simple divIcon with colored dot + 🅗 (hydrant) glyph
+  const html = `<div style="display:grid;place-items:center;width:28px;height:28px;">
+    <div style="width:20px;height:20px;border-radius:50%;background:${color};border:2px solid #fff;box-shadow:0 0 0 2px #00000030;"></div>
+    <div style="position:absolute;transform:translateY(-1px);font-size:12px;font-weight:900;color:#111;mix-blend-mode:multiply;">H</div>
+  </div>`;
+  return L.divIcon({ html, className:'hydrant-icon', iconSize:[28,28], iconAnchor:[14,28], popupAnchor:[0,-24] });
+}
+
+// ---------- Database Provider (Supabase or Local) ----------
+class LocalProvider{
+  constructor(){ this.key = 'hydrants_v1'; this.items = this._load(); this.listeners = []; }
+  _load(){ try{ return JSON.parse(localStorage.getItem(this.key)||'[]'); }catch{ return []; } }
+  _save(){ localStorage.setItem(this.key, JSON.stringify(this.items)); this._emit('refresh'); }
+  _emit(type, payload){ this.listeners.forEach(cb=>cb({type,payload})); }
+  async list(){ return this.items; }
+  async insert(rec){ rec.id = crypto.randomUUID(); this.items.push(rec); this._save(); this._emit('insert', rec); return rec; }
+  async update(id, patch){ const i=this.items.findIndex(x=>x.id===id); if(i>-1){ this.items[i]= { ...this.items[i], ...patch }; this._save(); this._emit('update', this.items[i]); return this.items[i]; } }
+  async remove(id){ this.items = this.items.filter(x=>x.id!==id); this._save(); this._emit('delete', {id}); }
+  subscribe(cb){ this.listeners.push(cb); return { unsubscribe: ()=>{ this.listeners = this.listeners.filter(x=>x!==cb); } }; }
+}
+
+class SupabaseProvider{
+  constructor(client){ this.client = client; }
+  async list(){ const { data, error } = await this.client.from('hydrants').select('*').order('created_at',{ascending:true}); if(error) throw error; return data; }
+  async insert(rec){ const { data, error } = await this.client.from('hydrants').insert(rec).select('*').single(); if(error) throw error; return data; }
+  async update(id, patch){ const { data, error } = await this.client.from('hydrants').update(patch).eq('id', id).select('*').single(); if(error) throw error; return data; }
+  async remove(id){ const { error } = await this.client.from('hydrants').delete().eq('id', id); if(error) throw error; return { id }; }
+  subscribe(cb){
+    const channel = this.client.channel('realtime-hydrants')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'hydrants' }, payload => {
+        if(payload.eventType === 'INSERT') cb({ type:'insert', payload: payload.new });
+        if(payload.eventType === 'UPDATE') cb({ type:'update', payload: payload.new });
+        if(payload.eventType === 'DELETE') cb({ type:'delete', payload: { id: payload.old.id } });
+      }).subscribe();
+    return { unsubscribe: ()=> this.client.removeChannel(channel) };
+  }
+}
+
+const usingSupabase = SUPABASE_URL.includes('supabase.co') && SUPABASE_ANON_KEY !== 'YOUR-ANON-KEY';
+const supabaseClient = usingSupabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
+const db = usingSupabase ? new SupabaseProvider(supabaseClient) : new LocalProvider();
+$('#dbWarning').style.display = usingSupabase ? 'none' : 'block';
+
+// ---------- UI state ----------
+let addMode = false;
+$('#addBtn').addEventListener('click', () => {
+  addMode = !addMode;
+  $('#addBtn').classList.toggle('primary', addMode);
+  $('#addBtn').textContent = addMode ? '🛑 Stop Adding' : '➕ Add Hydrant';
+});
+
+$('#locateBtn').addEventListener('click', async () => {
+  if(!navigator.geolocation) { alert('Geolocation not available in this browser.'); return; }
+  navigator.geolocation.getCurrentPosition(pos => {
+    const { latitude, longitude } = pos.coords; map.setView([latitude, longitude], 17);
+  }, err => alert('Could not get location: ' + err.message), { enableHighAccuracy: true, timeout: 10000 });
+});
+
+$('#exportBtn').addEventListener('click', async () => {
+  const items = await db.list();
+  const fc = { type:'FeatureCollection', features: items.map(row => ({ type:'Feature', geometry:{ type:'Point', coordinates:[row.lng, row.lat] }, properties:{ id:row.id, color:row.color, flow_gpm:row.flow_gpm, notes:row.notes, created_at:row.created_at } })) };
+  const blob = new Blob([JSON.stringify(fc,null,2)], { type:'application/geo+json' });
+  const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = 'hydrants.geojson'; a.click(); URL.revokeObjectURL(url);
+});
+
+$('#importBtn').addEventListener('click', ()=> $('#importFile').click());
+$('#importFile').addEventListener('change', async (e) => {
+  const file = e.target.files[0]; if(!file) return; const text = await file.text();
+  try {
+    const geo = JSON.parse(text);
+    const feats = geo.features || [];
+    for(const f of feats){
+      if(f.geometry && f.geometry.type==='Point'){
+        const [lng, lat] = f.geometry.coordinates;
+        const props = f.properties || {};
+        await db.insert({ lat, lng, color: props.color||'red', flow_gpm: props.flow_gpm||null, notes: props.notes||'' });
+      }
+    }
+    alert(`Imported ${feats.length} features.`);
+  } catch(err){ alert('Import failed: ' + err.message); }
+  e.target.value = '';
+});
+
+// ---------- Map click to add ----------
+map.on('click', (ev) => {
+  if(!addMode) return;
+  openHydrantForm({ lat: ev.latlng.lat, lng: ev.latlng.lng, color: $('#defaultColor').value || 'red', flow_gpm: parseInt($('#defaultFlow').value) || null, notes: '' }, true);
+});
+
+// ---------- Load & subscribe ----------
+(async function init(){
+  const rows = await db.list();
+  rows.forEach(drawMarker);
+  updateList();
+  if(usingSupabase){ db.subscribe(handleRealtime); }
+})();
+
+function handleRealtime(evt){
+  if(evt.type==='insert') { drawMarker(evt.payload); updateList(); }
+  if(evt.type==='update') { const r=evt.payload; const m = markers.get(r.id); if(m){ m.setLatLng([r.lat, r.lng]); m.setIcon(colorIcon(r.color)); m.row = r; bindPopup(m); } updateList(); }
+  if(evt.type==='delete') { const id = evt.payload.id; const m = markers.get(id); if(m){ map.removeLayer(m); markers.delete(id); } updateList(); }
+}
+
+// ---------- Marker + popups ----------
+function drawMarker(row){
+  const m = L.marker([row.lat, row.lng], { icon: colorIcon(row.color) });
+  m.row = row;
+  bindPopup(m);
+  m.addTo(map);
+  markers.set(row.id, m);
+}
+
+function bindPopup(marker){
+  const r = marker.row;
+  const html = `<div style="min-width:220px">
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
+      <div style="width:12px;height:12px;border-radius:50%;background:${r.color};border:1px solid #0003"></div>
+      <b>Hydrant</b>
+      <span class="pill">${r.flow_gpm? (r.flow_gpm+" GPM"):"no flow set"}</span>
+    </div>
+    <div class="small" style="margin-bottom:6px;">${r.lat.toFixed(6)}, ${r.lng.toFixed(6)}</div>
+    <div style="white-space:pre-wrap;margin-bottom:8px;">${escapeHtml(r.notes||'')}</div>
+    <div style="display:flex;gap:8px;">
+      <button class="btn" data-action="edit" data-id="${r.id}">✏️ Edit</button>
+      <button class="btn" data-action="delete" data-id="${r.id}">🗑️ Delete</button>
+    </div>
+  </div>`;
+  marker.bindPopup(html);
+  marker.off('popupopen').on('popupopen', () => {
+    const root = marker.getPopup().getElement();
+    root.querySelector('[data-action="edit"]').addEventListener('click', () => openHydrantForm(r, false, marker));
+    root.querySelector('[data-action="delete"]').addEventListener('click', async () => {
+      if(!confirm('Delete this hydrant?')) return;
+      await db.remove(r.id); // realtime or local handler will remove marker
+      if(!(usingSupabase)) { map.removeLayer(marker); markers.delete(r.id); updateList(); }
+    });
+  });
+}
+
+function openHydrantForm(base, isNew=false, marker){
+  const tpl = document.createElement('div');
+  tpl.style.minWidth = '240px';
+  tpl.innerHTML = `
+    <div style="display:grid;gap:8px;">
+      <div style="font-weight:700;">${isNew? 'Add Hydrant' : 'Edit Hydrant'}</div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <div>
+          <label>Color</label>
+          <select id="fColor">
+            ${['red','yellow','blue','green','orange','purple'].map(c=>`<option ${base.color===c?'selected':''}>${c}</option>`).join('')}
+          </select>
+        </div>
+        <div>
+          <label>Flow (GPM)</label>
+          <input id="fFlow" type="number" value="${base.flow_gpm||''}" />
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <div>
+          <label>Lat</label>
+          <input id="fLat" type="number" step="0.000001" value="${base.lat}" />
+        </div>
+        <div>
+          <label>Lng</label>
+          <input id="fLng" type="number" step="0.000001" value="${base.lng}" />
+        </div>
+      </div>
+      <div>
+        <label>Notes</label>
+        <textarea id="fNotes" placeholder="cap color, location hints, testing date...">${base.notes||''}</textarea>
+      </div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button class="btn" id="cancelBtn">Cancel</button>
+        <button class="btn primary" id="saveBtn">Save</button>
+      </div>
+    </div>`;
+
+  const pop = L.popup({ closeOnClick:false, autoClose:true, maxWidth:300 })
+    .setLatLng([base.lat, base.lng])
+    .setContent(tpl)
+    .openOn(map);
+
+  tpl.querySelector('#cancelBtn').addEventListener('click', () => map.closePopup(pop));
+  tpl.querySelector('#saveBtn').addEventListener('click', async () => {
+    const row = {
+      lat: parseFloat(tpl.querySelector('#fLat').value),
+      lng: parseFloat(tpl.querySelector('#fLng').value),
+      color: tpl.querySelector('#fColor').value,
+      flow_gpm: tpl.querySelector('#fFlow').value ? parseInt(tpl.querySelector('#fFlow').value) : null,
+      notes: tpl.querySelector('#fNotes').value.trim()
+    };
+    try{
+      if(isNew){
+        const created = await db.insert(row);
+        if(!(usingSupabase)) { drawMarker(created); updateList(); }
+      } else {
+        const updated = await db.update(base.id, row);
+        if(!(usingSupabase)) {
+          const m = markers.get(base.id);
+          if(m){ m.row = updated; m.setLatLng([updated.lat, updated.lng]); m.setIcon(colorIcon(updated.color)); bindPopup(m); }
+          updateList();
+        }
+      }
+      map.closePopup(pop);
+      addMode = false; $('#addBtn').classList.remove('primary'); $('#addBtn').textContent = '➕ Add Hydrant';
+    } catch(err){ alert('Save failed: ' + err.message); }
+  });
+}
+
+function escapeHtml(s){ return (s||'').replace(/[&<>"']/g, (c)=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;','\'':'&#39;' }[c])); }
+
+// ---------- Sidebar list ----------
+function updateList(){
+  const list = $('#list'); list.innerHTML = '';
+  let visible = 0;
+  markers.forEach((m) => {
+    if(map.getBounds().contains(m.getLatLng())) visible++;
+  });
+  $('#count').textContent = String(visible);
+
+  // Render all, newest last
+  const rows = Array.from(markers.values()).map(m=>m.row).sort((a,b)=> (a.created_at||'').localeCompare(b.created_at||''));
+  for(const r of rows){
+    const div = document.createElement('div');
+    div.className = 'hydrant-item';
+    div.innerHTML = `
+      <span class="color-dot" style="background:${r.color}"></span>
+      <div style="flex:1;">
+        <div style="display:flex;gap:6px;align-items:center;">
+          <b>${r.flow_gpm? r.flow_gpm+ ' GPM' : 'Hydrant'}</b>
+          <span class="pill">${r.color}</span>
+        </div>
+        <div class="small">${r.lat.toFixed(6)}, ${r.lng.toFixed(6)}</div>
+        ${r.notes? `<div class="small" style="white-space:pre-wrap;">${escapeHtml(r.notes)}</div>`:''}
+      </div>
+      <button class="btn" data-jump="${r.id}">👀</button>
+    `;
+    div.querySelector('[data-jump]').addEventListener('click', ()=>{
+      const m = markers.get(r.id); if(!m) return; map.setView(m.getLatLng(), Math.max(map.getZoom(), 18)); m.openPopup();
+    });
+    list.appendChild(div);
+  }
+}
+
+map.on('moveend', updateList);
+
+</script>
+</body>
+</html>
